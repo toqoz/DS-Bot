@@ -164,9 +164,12 @@ test('unauthenticated browser traffic never consumes the failed-secret budget', 
     const origin = req()
     origin.headers.origin = 'https://attacker.example'
     assert.equal((await auth.authenticate(origin)).status, 403)
+    // This fork accepts a non-loopback Host while bound to loopback, so a local
+    // reverse proxy can forward its own name; the Bearer token stays the gate and a
+    // valid token still authenticates instead of the Host guard's old 403.
     const host = req()
     host.headers.host = '127.attacker.example'
-    assert.equal((await auth.authenticate(host)).status, 403)
+    assert.equal((await auth.authenticate(host)).ok, true)
   }
   assert.equal((await auth.authenticate(req(created.token))).ok, true)
 })
