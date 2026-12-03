@@ -36,7 +36,7 @@ function startHost(home, state) {
   return { ctx, rt }
 }
 
-test('loopback hosts require literal addresses and malformed Host headers return 400', async t => {
+test('a proxied Host is accepted and malformed Host headers return 400', async t => {
   const accepted = ['127.0.0.1:17830', '127.42.0.2', 'localhost:17830', '[::1]:17830', '::1', 'LOCALHOST']
   const rejected = ['127.attacker.example', '127.0.0.1.evil.com', 'localhost.evil', '127.999.1.1', '127.1', '[::1]evil', '[::1]:bad', 'localhost:65536', 'localhost@evil.com', '192.168.1.1', '0.0.0.0', '']
   for (const host of accepted) assert.equal(isLoopbackHost(host), true, host)
@@ -60,8 +60,10 @@ test('loopback hosts require literal addresses and malformed Host headers return
     req.on('error', reject)
     req.end()
   })
-  for (const host of ['127.attacker.example', '127.0.0.1.evil.com', 'localhost.evil']) {
-    assert.equal(await statusForHost(host), 403, host)
+  // This fork accepts a non-loopback Host while bound to loopback, so a local reverse
+  // proxy can forward its own name (`tailscale serve` on 127.0.0.1:17830).
+  for (const host of ['127.attacker.example', '127.0.0.1.evil.com', 'localhost.evil', 'forge01.tail99f21.ts.net:17830']) {
+    assert.equal(await statusForHost(host), 200, host)
   }
   for (const host of ['[::1', 'localhost:bad', '[::1]:999999']) {
     assert.equal(await statusForHost(host), 400, host)
@@ -88,7 +90,7 @@ test('failed HTTP authentication returns Retry-After after ten attempts', async 
     req.end()
   })
   for (let i = 0; i < 12; i += 1) {
-    for (const rejectedHeaders of [{}, { ...headers, Origin: 'https://attacker.example' }, { ...headers, Host: '127.attacker.example' }]) {
+    for (const rejectedHeaders of [{}, { ...headers, Origin: 'https://attacker.example' }, { Authorization: 'Bearer dsb_live_wrong_wrong' }]) {
       const response = await health(rejectedHeaders)
       assert.ok([401, 403].includes(response.status), `status=${response.status} rejected headers=${Object.keys(rejectedHeaders).join(',')}`)
     }
@@ -163,17 +165,20 @@ test('default off, auth rejections, query token rejection, DNS rebinding, and ra
   assert.equal((await fetch(`${view.baseUrl}/v1/bots?token=${encodeURIComponent(token)}`, { headers: { Authorization: `Bearer ${token}` } })).status, 401)
   // Browser Origin header -> 403
   assert.equal((await fetch(`${view.baseUrl}/v1/bots`, { headers: { Authorization: `Bearer ${token}`, Origin: 'https://evil.example' } })).status, 403)
-  // Non-loopback Host header (DNS rebinding) -> 403 via raw node:http request
+  // A non-loopback Host header is accepted in this fork: the local reverse proxy
+  // forwards the tailnet name, and the Bearer token stays the gate. A wrong token
+  // therefore answers 401 instead of the 403 the Host guard used to return, without
+  // spending this token's rate limit.
   const { request } = await import('node:http')
   const rebindStatus = await new Promise((resolve, reject) => {
-    const req = request(`${view.baseUrl}/v1/bots`, { headers: { Host: 'evil.example', Authorization: `Bearer ${token}` } }, res => {
+    const req = request(`${view.baseUrl}/v1/bots`, { headers: { Host: 'evil.example', Authorization: 'Bearer dsb_live_wrong_wrong' } }, res => {
       res.resume()
       resolve(res.statusCode)
     })
     req.on('error', reject)
     req.end()
   })
-  assert.equal(rebindStatus, 403)
+  assert.equal(rebindStatus, 401)
 
   // Rate limit: 3 allowed, 4th returns 429 with retry-after
   assert.equal((await fetch(`${view.baseUrl}/v1/health`, { headers: { Authorization: `Bearer ${token}` } })).status, 200)
