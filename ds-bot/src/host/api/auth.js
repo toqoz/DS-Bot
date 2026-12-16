@@ -825,19 +825,14 @@ export function createApiAuth(rt) {
     return entry ? publicTokenMeta(entry) : undefined
   }
 
-  // DNS rebinding & cross-site browser protection: refuse requests carrying a web Origin
-  // header, and when bound to loopback require Host to name a loopback address.
+  // Cross-site browser protection: refuse requests carrying a web Origin header. This
+  // fork does not require a loopback Host while bound to loopback, so a trusted local
+  // reverse proxy (`tailscale serve` proxying 127.0.0.1) can forward the tailnet name
+  // as Host. The Bearer token stays the gate, and a browser request always carries an
+  // Origin and is refused here.
   function checkRequestOrigin(req) {
     if (req.headers.origin !== undefined && String(req.headers.origin).trim() !== '') {
       return { ok: false, status: 403, code: 'api/origin-forbidden', message: 'Cross-origin browser requests are not allowed' }
-    }
-    if (isLoopbackHost(config.host)) {
-      const hostHeader = String(req.headers.host ?? '')
-      if (hostHeader !== '') {
-        if (!isLoopbackHost(hostHeader)) {
-          return { ok: false, status: 403, code: 'api/host-forbidden', message: 'Invalid Host header for local API' }
-        }
-      }
     }
     return { ok: true }
   }
